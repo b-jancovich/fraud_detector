@@ -3400,8 +3400,18 @@ def load_api_keys():
 
 
 def clean_path(p):
-    """Tidy a path typed or dragged into a terminal (quotes, macOS backslash-escaped spaces)."""
-    return p.strip().strip('"').strip("'").replace("\\ ", " ").strip()
+    """Tidy a path typed or dragged into a terminal (quotes, macOS backslash escapes).
+
+    The macOS Terminal puts a backslash before every character the shell treats as special
+    when a file is dragged in: spaces, but also commas, parentheses, apostrophes, ampersands
+    and others. Qualtrics names its exports like "Survey_November 29, 2026_10.15.csv", and a
+    second download of a file gets " (1)" added, so all of these escapes must be undone."""
+    p = p.strip().strip('"').strip("'").strip()
+    if os.name != "nt" and "\\" in p and not os.path.exists(os.path.expanduser(p)):
+        # Backslash is a path separator on Windows, so only undo escapes elsewhere, and only
+        # when the path as typed does not exist (a real backslash in a file name is legal).
+        p = re.sub(r"\\(.)", r"\1", p)
+    return p
 
 
 def main(argv=None):
@@ -3459,6 +3469,13 @@ def main(argv=None):
         form_path = os.path.abspath(os.path.expanduser(form_path))
         if not os.path.isfile(form_path):
             print("Form export not found: %s" % form_path)
+            if os.path.isdir(form_path):
+                print("  That is a folder. Drag the .csv file itself, not the folder that holds it.")
+            return 2
+        if form_path.lower().endswith(".zip"):
+            print("Form export is a .zip file: %s" % form_path)
+            print("  Qualtrics downloads its exports zipped. Double-click the .zip to unzip it, "
+                  "then drag the .csv file inside it.")
             return 2
         records, cols, skipped = load_form(form_path)
         form_info = {"file": form_path, "columns": cols, "skipped": skipped}
