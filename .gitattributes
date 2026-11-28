@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# macOS launcher must keep LF line endings, or bash fails on it
+*.command text eol=lf

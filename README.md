@@ -74,10 +74,18 @@ the program still analyses the text of the files.
 
 - **Windows:** install Python from <https://www.python.org/downloads/>. In the installer, tick
   "Add python.exe to PATH".
-- **macOS:** open Terminal and type `python3 --version`. If macOS offers to install the command-line
-  developer tools, accept. Python from <https://www.python.org/downloads/> also works; if you use
-  it, run "Install Certificates.command" in Applications > Python 3.x once, or the secure web
-  lookups will fail.
+- **macOS:** open Terminal and type `python3 --version`. If it prints a version of 3.8 or newer,
+  nothing more is needed. If macOS offers to install the command-line developer tools, accept if
+  you have an administrator password. Python from <https://www.python.org/downloads/> also works;
+  if you use it, run "Install Certificates.command" in Applications > Python 3.x once, or the
+  secure web lookups will fail. Both of these routes ask for an administrator password.
+- **macOS without an administrator password** (for example, a Mac managed by your organisation):
+  first look in the Self Service app, if the Mac has one, for Python or the command-line developer
+  tools. If neither is there, ask your IT team, or install a Python into your own home folder,
+  which needs no password, if your organisation allows it. One way is the `uv` tool
+  (<https://docs.astral.sh/uv/>): in Terminal, type
+  `curl -LsSf https://astral.sh/uv/install.sh | sh`, then `~/.local/bin/uv python install 3.13`.
+  `run_mac.command` finds a Python installed this way in `~/.local/bin` by itself.
 
 ## Prepare the input files
 
@@ -128,11 +136,18 @@ questions.
 
 ### macOS
 
-1. The first time only, open Terminal in this folder and type `chmod +x run_mac.command`.
-2. Double-click `run_mac.command`. If macOS blocks it, right-click the file, select Open, then
-   Open again.
-3. Answer the four questions as in Windows steps 2 to 5.
-4. Read the summary, then open the report folder named in the last line.
+None of these steps needs an administrator password.
+
+1. Open Terminal, type `bash ` (with a space after it), drag `run_mac.command` into the window,
+   and press Enter. This route works whatever the file's permissions are, and macOS does not
+   block it.
+2. Answer the four questions as in Windows steps 2 to 5.
+3. Read the summary, then open the report folder named in the last line.
+
+Double-clicking `run_mac.command` also works, but only if the file is marked as executable. If
+macOS says the file "could not be executed because you do not have appropriate access
+privileges", it is not marked: open Terminal in this folder and type `chmod +x run_mac.command`
+once. If macOS then says it cannot check the file for malicious software, use step 1 instead.
 
 ### Command line (both systems)
 
