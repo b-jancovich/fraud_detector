@@ -1,0 +1,13 @@
+# Optional free API keys. The checker works without them; with them it adds two more
+# reputation databases. Paste a key after the = sign and save. Never share this file.
+#
+# AbuseIPDB (free account, 1000 checks per day): https://www.abuseipdb.com/register
+ABUSEIPDB_API_KEY=
+#
+# IPQualityScore (free account, about 1000 checks per month): https://www.ipqualityscore.com/create-account
+# Adds VPN/proxy detection and email-address reputation (disposable, recent abuse, leaked).
+IPQS_API_KEY=
+#
+# proxycheck.io (free account, 1000 checks per day): https://proxycheck.io/
+# Without a key the checker stops using proxycheck.io after 90 addresses per run.
+PROXYCHECK_API_KEY=
