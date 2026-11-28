@@ -2379,19 +2379,26 @@ def ip_findings(res, info, relay=False):
         if ab.get("isTor"):
             anon_sources.append("AbuseIPDB: Tor")
         if anon_sources:
-            f("strong", "Anonymisation", "Sender IP %s is a VPN/proxy exit" % ip,
-              "Flagged by " + "; ".join(anon_sources) + ". The geolocation below is then the VPN's "
-              "exit point, not the person.")
+            # Graded weak: a VPN alone is not evidence of fraud. Many ordinary users run one,
+            # including young Australians who use VPNs to reach social media. Its real cost is
+            # that it hides the person's location, which removes evidence rather than adding it.
+            f("weak", "Anonymisation", "Sender IP %s is a VPN/proxy exit" % ip,
+              "Flagged by " + "; ".join(anon_sources) + ". Many legitimate users run a VPN, so this "
+              "alone is not a sign of fraud. The geolocation below is then the VPN's exit point, "
+              "not the person, so the IP says nothing about where the person is.")
         info["anonymised"] = bool(anon_sources or tor or proxy_lists)
         hosting = geo.get("hosting") or str(pc.get("type", "")).lower() in ("hosting", "business")
         words = " ".join([geo.get("isp", ""), geo.get("org", ""), geo.get("asname", ""),
                           (info.get("rdap") or {}).get("name", ""), str(pc.get("provider", ""))]).lower()
         hit = [w for w in VPN_HOSTING_WORDS if re.search(r"\b" + re.escape(w) + r"\b", words)]
         if hosting and not info["anonymised"]:
-            sev = "moderate" if info.get("client") else ("info" if res.get("own_server") else "weak")
+            # Weak, not moderate: on a person's own device a data-centre address usually means an
+            # unlisted VPN, which is graded weak above for the same reason.
+            sev = "weak" if info.get("client") else ("info" if res.get("own_server") else "weak")
             f(sev, "Anonymisation", "Sender IP %s is in a data centre%s" % (ip, (" (" + ", ".join(hit[:3]) + ")") if hit else ""),
               "People send email from home, office or mobile connections. A data-centre address "
-              "for the person's own device usually means a VPN or a rented server.")
+              "for the person's own device usually means a VPN or a rented server. Many legitimate "
+              "users run a VPN, so this alone is not a sign of fraud.")
         elif hit and not info["anonymised"]:
             f("weak", "Anonymisation", "Sender network name suggests VPN or hosting (%s)" % ", ".join(hit[:3]))
         if geo.get("mobile"):
@@ -2460,23 +2467,34 @@ def location_assessment(res, info):
     listing = ", ".join("%s=%s" % (k, v) for k, v in sources.items())
     where = "%s%s" % (geo.get("city", "") + ", " if geo.get("city") else "", geo.get("country", top))
     anon = info.get("anonymised")
+    if not anon and info.get("client") and (
+            geo.get("hosting") or str(pc.get("type", "")).lower() in ("hosting", "business")):
+        # A data-centre address on the person's own device is almost always an unlisted VPN, so
+        # its location is the VPN's, not the person's, exactly as for a flagged VPN.
+        anon = True
     if TARGET.code not in ccs:
         if anon:
-            add(res, "moderate", "Location", "VPN/proxy exit for sender IP %s is outside %s (%s)" % (ip, TARGET.name, where),
-                "Sources: %s. The person's real location is hidden; a person in %s would have no reason "
-                "to route through %s to sign up to a local service, but some do." % (listing, TARGET.name, top))
+            # The VPN app chooses the exit country, often by default, so the exit's location is
+            # not evidence about the person in either direction: graded info, clue neutral.
+            add(res, "info", "Location", "VPN/proxy exit for sender IP %s is outside %s (%s)" % (ip, TARGET.name, where),
+                "Sources: %s. The person's real location is hidden. VPN apps often pick an exit "
+                "abroad by default, so this does not show the person is outside %s." % (listing, TARGET.name))
+            au(res, "neutral", "Sender IP %s is a VPN/proxy exit in %s (%s); this hides the person's "
+                               "location" % (ip, where, listing))
         else:
             add(res, "strong", "Location", "Sender IP %s is located outside %s: %s" % (ip, TARGET.name, where),
                 "All %d geolocation source(s) agree it is not in %s (%s)." % (len(sources), TARGET.name, listing))
-        au(res, "against", "Sender IP %s geolocates to %s (%s)" % (ip, where, listing))
+            au(res, "against", "Sender IP %s geolocates to %s (%s)" % (ip, where, listing))
     elif len(ccs) > 1:
         add(res, "weak", "Location", "Geolocation sources disagree about sender IP %s (%s)" % (ip, listing),
             "Disagreement is common for VPN and mobile addresses.")
         au(res, "neutral", "Sources disagree about sender IP %s: %s" % (ip, listing))
+    elif anon:
+        au(res, "neutral", "Sender IP %s is a VPN/proxy exit in %s (%s); this hides the person's "
+                           "location" % (ip, where, listing))
     else:
-        au(res, "for", "Sender IP %s geolocates to %s (%s)%s. A VPN exit in %s or a "
-                       "'residential proxy' would also look like this." %
-           (ip, where, listing, " but is flagged as a VPN/proxy" if anon else "", TARGET.name))
+        au(res, "for", "Sender IP %s geolocates to %s (%s). A VPN exit in %s or a "
+                       "'residential proxy' would also look like this." % (ip, where, listing, TARGET.name))
     if rd and rd.upper() != top:
         res["notes"].append("Sender IP %s is registered to an organisation in %s but is used in %s. "
                             "Registration country is the owner's address, not the user's." % (ip, rd, top))
@@ -2712,6 +2730,11 @@ def load_form(path):
 
     if "ip" not in cols:
         cols["ip"] = content_col(lambda v: norm_ip(v) is not None)
+    j = cols.get("email")
+    if j is not None and not any(j < len(r) and EMAIL_RE.fullmatch(r[j].strip()) for r in data):
+        # A named column that holds no address at all, such as Qualtrics RecipientEmail in an
+        # anonymous-link survey: the respondent typed their address into a question instead.
+        del cols["email"]
     if "email" not in cols:
         cols["email"] = content_col(lambda v: bool(EMAIL_RE.fullmatch(v)))
     records, skipped = [], 0
@@ -2721,12 +2744,15 @@ def load_form(path):
             return r[j].strip() if j is not None and j < len(r) else ""
         if any(c.strip().startswith('{"ImportId"') for c in r):
             continue  # Qualtrics third header row
+        if not any(c.strip() for c in r) or any(
+                re.sub(r"[^a-z0-9]", "", cell(k).lower()) in FORM_COLS[k] for k in ("ip", "email", "id") if cell(k)):
+            skipped += 1  # blank row, or Qualtrics second header row ("IP Address", "Response ID")
+            continue
         ip = norm_ip(cell("ip")) if cell("ip") else None
         em = cell("email").lower()
         em = em if EMAIL_RE.fullmatch(em) else ""
-        if not ip and not em:
-            skipped += 1  # Qualtrics description row, or a submission with neither IP nor email
-            continue
+        # Every other row is a submission and is kept, even with neither IP nor email: the export
+        # is the master list of people to check.
         rec = {k: cell(k) for k in FORM_COLS}
         rec.update({"line": i, "ip": ip, "email": em, "id": cell("id") or "line %d" % i})
         records.append(rec)
@@ -2844,21 +2870,94 @@ def link_form(results, rows):
                         titles.add(t)
             for d, t in row["au"]:
                 au(r, d, "Form submission %s: %s" % (rid, t))
-            info = row["ips"].get(row["sender_ip"] or "", {})
-            geo = info.get("geo") or {}
-            off = tz_minutes(r.get("date"))
-            if geo.get("offset") is not None and off not in (None, 0) and not info.get("anonymised"):
-                ip_off = int(geo["offset"]) // 60
-                if abs(ip_off - off) > 60:
-                    add(r, "moderate", "Location",
-                        "Email Date timezone %s does not match the timezone of form submission %s's IP (%s)" %
-                        (fmt_offset(off), rid, geo.get("timezone", "?")),
-                        "The email and the form submission point to different places. Tolerance 1 h.")
+            mismatch = email_tz_vs_form_ip(r, row)
+            if mismatch:
+                add(r, "moderate", "Location",
+                    "Email Date timezone %s does not match the timezone of form submission %s's IP (%s)" %
+                    (fmt_offset(mismatch[0]), rid, mismatch[1]),
+                    "The email and the form submission point to different places. Tolerance 1 h.")
         if linked and not r.get("sender_ip"):
             r["notes"] = [n for n in r["notes"] if not n.startswith("The sender's own IP")]
             r["notes"].append("This header hides the sender's IP, but form submission(s) %s came from "
                               "the same inbox; their IP evidence is included above under 'Form'."
                               % ", ".join(r["form_links"]))
+        if rows and not linked:
+            r["notes"].append("No form submission gave this sender's address (%s), so this email is "
+                              "not part of any submission's report. The person may have used another "
+                              "address on the form; check the links in summary.txt."
+                              % ", ".join(a for _, a in r.get("sender_addresses", [])))
+
+
+def email_tz_vs_form_ip(email_res, row):
+    """(Date-line offset in min, IP timezone name) when an email's Date offset and the timezone of
+    a form submission's IP differ by more than 1 h; None otherwise or when either is unusable."""
+    info = row["ips"].get(row["sender_ip"] or "", {})
+    geo = info.get("geo") or {}
+    off = tz_minutes(email_res.get("date"))
+    if geo.get("offset") is None or off in (None, 0) or info.get("anonymised"):
+        return None
+    if abs(int(geo["offset"]) // 60 - off) > 60:
+        return off, geo.get("timezone", "?")
+    return None
+
+
+def _as_form_role(text, roles):
+    """Rewrite 'From address ...' as 'Form email address ...' when the From address is the same
+    inbox as the form's, so one address's checks are not counted twice."""
+    for role in roles:
+        if text.startswith(role + " "):
+            return "Form email" + text[len(role):]
+    return text
+
+
+def fold_emails_into_submissions(results, rows, native, emails_supplied):
+    """Add each submitter's emails to their form submission as supporting evidence.
+
+    The form export is the master list: one submission is one person to assess, and its score
+    and verdict cover the form and every email from the same inbox. `native` maps id(email) to
+    that email's (findings, location clues) from before link_form copied form evidence into it,
+    so no form evidence returns to the submission a second time. A finding seen in several of the
+    person's emails is counted once, so repeated mail does not inflate the score. Copied findings
+    carry via='email', which lets the reports show how much of the score the emails supplied."""
+    by_name = {r["file_name"]: r for r in results}
+    for row in rows:
+        names = row.get("email_links", [])
+        if not names:
+            if emails_supplied and row["from_addr"]:
+                row["notes"].append("No email in the supplied folder came from this submission's "
+                                    "address, so only the form evidence is assessed.")
+            elif emails_supplied:
+                row["notes"].append("The submission gave no email address, so no email could be "
+                                    "matched to it.")
+            continue
+        own = {f["title"] for f in row["findings"]}
+        own_clues = set(row["au"])
+        box = canonical_mailbox(row["from_addr"])
+        merged, clues = {}, {}
+        for name in names:
+            e = by_name[name]
+            findings, clue_list = native[id(e)]
+            roles = [role for role, a in e.get("sender_addresses", []) if canonical_mailbox(a) == box]
+            for f in findings:
+                key = _as_form_role(f["title"], roles)
+                if key not in own:
+                    merged.setdefault(key, (f, []))[1].append(name)
+            for d, t in clue_list:
+                if (d, _as_form_role(t, roles)) not in own_clues:
+                    clues.setdefault((d, t), []).append(name)
+            mismatch = email_tz_vs_form_ip(e, row)
+            if mismatch:
+                f = {"severity": "moderate", "category": "Location",
+                     "title": "Email Date timezone %s does not match the timezone of this submission's IP (%s)"
+                              % (fmt_offset(mismatch[0]), mismatch[1]),
+                     "detail": "The email and the form submission point to different places. Tolerance 1 h."}
+                merged.setdefault(f["title"], (f, []))[1].append(name)
+        for f, seen in merged.values():
+            detail = (f["detail"] + " " if f["detail"] else "") + "Seen in: %s." % ", ".join(seen)
+            add(row, f["severity"], f["category"], "Email evidence: " + f["title"], detail)
+            row["findings"][-1]["via"] = "email"
+        for (d, t), seen in clues.items():
+            au(row, d, "Email %s: %s" % (", ".join(seen), t))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -2970,6 +3069,7 @@ def correlate(results):
 def score(res):
     pts = sum(SEVERITY_POINTS[f["severity"]] for f in res["findings"])
     res["score"] = pts
+    res["score_emails"] = sum(SEVERITY_POINTS[f["severity"]] for f in res["findings"] if f.get("via") == "email")
     res["level"] = level_for(pts)
     fors = sum(1 for d, _ in res["au"] if d == "for")
     against = sum(1 for d, _ in res["au"] if d == "against")
@@ -3196,10 +3296,12 @@ HOW TO READ THESE RESULTS
 """
 
 
-def form_row_text(row):
+def form_row_text(row, emails_by_name=None):
     rec = row["row"]
+    se = row.get("score_emails", 0)
     L = ["-" * 100,
-         "FORM SUBMISSION %s (CSV line %d)   %s   score %d" % (rec["id"], rec["line"], row["level"], row["score"]),
+         "FORM SUBMISSION %s (CSV line %d)   %s   score %d (form %d, emails %d)" % (
+             rec["id"], rec["line"], row["level"], row["score"], row["score"] - se, se),
          "  email: %s   IP: %s" % (rec["email"] or "-", rec["ip"] or "-")]
     ip = row.get("sender_ip")
     info = row["ips"].get(ip or "", {})
@@ -3227,7 +3329,28 @@ def form_row_text(row):
     for n in row["notes"]:
         L.append(textwrap.fill(n, width=100, initial_indent="  note: ", subsequent_indent="        "))
     if row.get("email_links"):
-        L.append("  emails from the same inbox: " + ", ".join(row["email_links"]))
+        L.append("  emails from the same inbox (each has its own <name>_report.txt):")
+        for name in row["email_links"]:
+            e = (emails_by_name or {}).get(name)
+            if e is None:
+                L.append("    %s" % name)
+                continue
+            eip = e.get("sender_ip")
+            eg = (e["ips"].get(eip, {}) if eip else {}).get("geo") or {}
+            qo = e.get("quote_offset")
+            L.append("    %s  (email's own score %d)" % (name, e.get("score", 0)))
+            L.append("      From %s | Date %s | sender IP %s" % (
+                e.get("from_addr", "") or "-", e.get("date_raw", "") or "-",
+                ("%s %s" % (eip, eg.get("countryCode", ""))).strip() if eip else "hidden by the provider"))
+            extra = []
+            if qo is not None:
+                extra.append("reply-line timezone %s" % fmt_offset(qo))
+            if e.get("phones"):
+                extra.append("phones " + ", ".join("+" + p for p in e["phones"]))
+            if e.get("body_emails"):
+                extra.append("other addresses " + ", ".join(e["body_emails"]))
+            if extra:
+                L.append("      " + " | ".join(extra))
     return "\n".join(L)
 
 
@@ -3262,7 +3385,8 @@ def write_outputs(results, rows, clusters, net, out_dir, traces, form_info):
     if rows:
         with open(os.path.join(out_dir, "form_summary.csv"), "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["submission_id", "csv_line", "verdict", "score", "Expected Country (%s)" % TARGET.code3, "email", "ip",
+            w.writerow(["submission_id", "csv_line", "verdict", "score", "score_from_form", "score_from_emails",
+                        "Expected Country (%s)" % TARGET.code3, "email", "ip",
                         "ip_country", "ip_network", "vpn_proxy_tor", "data_centre", "mobile",
                         "recaptcha", "duplicate", "fraud_score", "duration_s", "linked_emails", "top_findings"])
             for r in sorted(rows, key=lambda x: -x.get("score", 0)):
@@ -3270,15 +3394,17 @@ def write_outputs(results, rows, clusters, net, out_dir, traces, form_info):
                 info = r["ips"].get(r.get("sender_ip") or "", {})
                 g = info.get("geo") or {}
                 top = [f["title"] for f in sorted_findings(r) if f["severity"] in ("strong", "moderate")][:5]
-                w.writerow([rec["id"], rec["line"], r["level"], r["score"], r["au_verdict"], rec["email"],
+                se = r.get("score_emails", 0)
+                w.writerow([rec["id"], rec["line"], r["level"], r["score"], r["score"] - se, se, r["au_verdict"], rec["email"],
                             rec["ip"] or "", g.get("countryCode", ""), g.get("as", ""),
                             info.get("anonymised", ""), g.get("hosting", ""), g.get("mobile", ""),
                             rec.get("recaptcha", ""), rec.get("dup", "") or rec.get("dupscore", ""),
                             rec.get("fraud", ""), rec.get("duration", ""),
                             ";".join(r.get("email_links", [])), " | ".join(top)])
+        by_name = {r["file_name"]: r for r in results}
         with open(os.path.join(out_dir, "form_reports.txt"), "w", encoding="utf-8") as f:
             for r in sorted(rows, key=lambda x: -x.get("score", 0)):
-                f.write(form_row_text(r) + "\n")
+                f.write(form_row_text(r, by_name) + "\n")
             f.write("\n" + LIMITATIONS)
     with open(os.path.join(out_dir, "summary.txt"), "w", encoding="utf-8") as f:
         f.write(summary_text(results, rows, clusters, net, form_info) + "\n\n" + LIMITATIONS)
@@ -3310,22 +3436,10 @@ def summary_text(results, rows, clusters, net, form_info):
     if not net.enabled:
         L.append("OFFLINE MODE: no IP, blocklist or reputation lookups were made.")
         L.append("")
-    if results:
-        L.append("EMAILS")
-    for r in sorted(results, key=lambda x: -x.get("score", 0)):
-        if r["not_header"]:
-            L.append("  %-40s NOT AN EMAIL HEADER" % r["file_name"][:40])
-            continue
-        ip = r.get("sender_ip") or "-"
-        g = (r["ips"].get(ip, {}) if ip != "-" else {}).get("geo") or {}
-        L.append("  %-40s %-28s score %3d | %s | IP %s %s" % (
-            r["file_name"][:40], r["level"], r["score"], r.get("from_addr", ""), ip, g.get("countryCode", "")))
-        L.append("  %-40s %s: %s" % ("", TARGET.name, r["au_verdict"]))
-        for f in [x for x in sorted_findings(r) if x["severity"] in ("strong", "moderate")][:4]:
-            L.append("  %-40s   [%s] %s" % ("", f["severity"].upper(), f["title"]))
     if rows:
-        L.append("")
-        L.append("FORM SUBMISSIONS (%s: %d read, %d rows skipped with neither IP nor email)" % (
+        # The form export is the master list: every submission is listed, and each one's score
+        # includes the evidence from emails sent from the same inbox.
+        L.append("FORM SUBMISSIONS (%s: %d submissions; %d header or blank rows skipped)" % (
             os.path.basename(form_info["file"]), len(rows), form_info["skipped"]))
         L.append("  columns used: " + ", ".join("%s='%s'" % kv for kv in form_info["columns"].items()))
         infos = [r["ips"].get(r.get("sender_ip") or "", {}) for r in rows]
@@ -3335,16 +3449,44 @@ def summary_text(results, rows, clusters, net, form_info):
             sum(1 for g in geos if g.get("countryCode") and g["countryCode"] != TARGET.code),
             sum(1 for i in infos if i.get("anonymised")),
             sum(1 for g in geos if g.get("hosting"))))
-        flagged = [r for r in sorted(rows, key=lambda x: -x.get("score", 0)) if r["score"] >= 3]
+        if results:
+            L.append("  submissions with at least one matching email: %d of %d" % (
+                sum(1 for r in rows if r.get("email_links")), len(rows)))
+        flagged = [r for r in rows if r["score"] >= 3]
         L.append("  submissions with warning signs (score 3 or more): %d of %d" % (len(flagged), len(rows)))
-        for r in flagged:
+        L.append("  Every submission follows, most suspicious first. Score = form + email evidence.")
+        for r in sorted(rows, key=lambda x: -x.get("score", 0)):
             ip = r.get("sender_ip") or "-"
             g = (r["ips"].get(ip, {}) if ip != "-" else {}).get("geo") or {}
-            L.append("  %-24s %-20s score %3d | %s | IP %s %s" % (
+            L.append("  %-24s %-20s score %3d | %s | IP %s %s | emails %d" % (
                 ("submission " + r["row"]["id"])[:24], r["level"][:20], r["score"], r["row"]["email"] or "-",
-                ip, g.get("countryCode", "")))
+                ip, g.get("countryCode", ""), len(r.get("email_links", []))))
             for f in [x for x in sorted_findings(r) if x["severity"] in ("strong", "moderate")][:3]:
                 L.append("  %-24s   [%s] %s" % ("", f["severity"].upper(), f["title"]))
+        L.append("")
+    if results:
+        L.append("EMAILS (supporting evidence)" if rows else "EMAILS")
+    for r in sorted(results, key=lambda x: -x.get("score", 0)):
+        if r["not_header"]:
+            L.append("  %-40s NOT AN EMAIL HEADER" % r["file_name"][:40])
+            continue
+        ip = r.get("sender_ip") or "-"
+        g = (r["ips"].get(ip, {}) if ip != "-" else {}).get("geo") or {}
+        L.append("  %-40s %-28s score %3d | %s | IP %s %s" % (
+            r["file_name"][:40], r["level"], r["score"], r.get("from_addr", ""), ip, g.get("countryCode", "")))
+        if rows:
+            L.append("  %-40s %s" % ("", ("submission(s) " + ", ".join(r["form_links"])) if r.get("form_links")
+                                     else "MATCHES NO FORM SUBMISSION"))
+        L.append("  %-40s %s: %s" % ("", TARGET.name, r["au_verdict"]))
+        for f in [x for x in sorted_findings(r) if x["severity"] in ("strong", "moderate")][:4]:
+            L.append("  %-40s   [%s] %s" % ("", f["severity"].upper(), f["title"]))
+    if rows and results:
+        orphans = [r["file_name"] for r in results if not r["not_header"] and not r.get("form_links")]
+        if orphans:
+            L.append("")
+            L.append(wrap("EMAILS THAT MATCH NO FORM SUBMISSION (%d): %s. Their senders used an address "
+                          "that no submission gave; they are not counted in any submission's score."
+                          % (len(orphans), ", ".join(orphans)), "  "))
     L.append("")
     L.append("LINKS BETWEEN EMAILS AND FORM SUBMISSIONS")
     if not clusters:
@@ -3435,15 +3577,17 @@ def main(argv=None):
 
     global TARGET
     path, form_path, originals_path, country = args.path, args.form, args.originals, args.country
+    if path and not form_path and os.path.splitext(clean_path(path))[1].lower() == ".csv":
+        path, form_path = None, path  # a form export dragged onto the launcher
     if not path and not form_path:
         print("Email header checker %s" % VERSION)
         if not country:
             country = input("Type the two-letter code of the country the senders should be in "
                             "(or just press Enter for AU, Australia):\n> ").strip()
-        path = clean_path(input("Drag an email file or a folder of emails here and press Enter "
-                                "(or just press Enter to skip):\n> "))
-        form_path = clean_path(input("Drag a web form export (.csv) here and press Enter "
-                                       "(or just press Enter to skip):\n> "))
+        form_path = clean_path(input("Drag the web form export (.csv) here and press Enter. Every "
+                                     "submission in it is checked (or just press Enter to skip):\n> "))
+        path = clean_path(input("Drag an email file or a folder of emails here and press Enter. "
+                                "They add evidence to the submissions (or just press Enter to skip):\n> "))
         if path:
             originals_path = clean_path(input("Drag the email you sent that people replied to "
                                               "(or just press Enter to skip):\n> "))
@@ -3543,7 +3687,11 @@ def main(argv=None):
     clusters = correlate(everything) if len(everything) > 1 else []
     for r in everything:
         score(r)  # form rows need a verdict before their findings are linked to emails
+    # Each email's own evidence, kept before link_form adds form evidence to it, so that the fold
+    # below copies only the email's evidence into its sender's submission.
+    native = {id(r): (list(r["findings"]), list(r["au"])) for r in results if not r["not_header"]}
     link_form(results, rows)
+    fold_emails_into_submissions(results, rows, native, emails_supplied=bool(native))
     for r in everything:
         score(r)
 

@@ -28,6 +28,15 @@ It then links the emails and form submissions to each other: two "different" peo
 IP address, one inbox, one phone number or one contact address are reported, and every email is
 joined to the form submission from the same inbox.
 
+**The form export is the master list.** Each submission in the CSV file is one person to check,
+and the report covers every submission, including those with no warning signs and those that
+gave neither an IP address nor an email address. Emails are supporting evidence: the findings
+from every email sent from a submission's inbox are added to that submission's report and score.
+A finding that appears in several of one person's emails counts once. An email whose sender
+addresses match no submission is reported separately and adds to no submission's score; its
+sender may have used another address on the form. Without a form export, the program checks the
+emails on their own, as before.
+
 ## What it cannot do
 
 Read this section before acting on a result.
@@ -110,13 +119,16 @@ text as well as the header.
 from your Sent folder, in the same way. The program compares the time shown in each reply line with
 the exact time you sent it, which gives the replier's timezone.
 
-**Web form export (optional, recommended).** Export the submissions as a CSV file with IP addresses
+**Web form export (the master list).** Export all the submissions as a CSV file with IP addresses
 included. The program finds the IP address and email columns by their names or, failing that, by
 their contents, so most platforms work. Qualtrics exports are recognised in full: export as CSV
 with "Download all fields" ticked, and the export then includes `IPAddress`, `RecipientEmail` and,
 if bot and duplicate detection are switched on, `Q_RecaptchaScore` and the `Q_RelevantID…` scores.
-Submissions whose IP address was removed by an anonymising setting can still be matched by email,
-but cannot be located.
+In an anonymous-link survey `RecipientEmail` is empty; the program then uses the column whose
+contents are email addresses, such as the question that asked for one. Check the "columns used"
+line in the summary to confirm that it chose the right column, because emails are matched to
+submissions through it. Submissions whose IP address was removed by an anonymising setting can
+still be matched by email, but cannot be located.
 
 ## Run the program
 
@@ -125,14 +137,14 @@ but cannot be located.
 1. Double-click `run_windows.bat`.
 2. When asked, type the two-letter code of the country the senders should be in and press Enter
    (or press Enter for Australia).
-3. When asked, drag the email file or folder into the window and press Enter (or press Enter to
+3. When asked, drag the web form CSV file into the window and press Enter (or press Enter to skip).
+4. When asked, drag the email file or folder into the window and press Enter (or press Enter to
    skip).
-4. When asked, drag the web form CSV file into the window and press Enter (or press Enter to skip).
 5. When asked, drag your original email into the window and press Enter (or press Enter to skip).
 6. Read the summary, then open the report folder named in the last line.
 
-Dragging an email folder onto `run_windows.bat` checks the emails for Australia without the
-questions.
+Dragging an email folder or a form CSV file onto `run_windows.bat` checks it for Australia without
+the questions.
 
 ### macOS
 
@@ -159,7 +171,7 @@ py -3 email_fraud_check.py emails_folder --form export.csv --originals sent_mess
 | Option | Effect |
 | --- | --- |
 | `--country CC` | Test for a sender in country `CC`, a two-letter ISO 3166 code such as `NZ`, `GB` (or `UK`) or `US`. Default `AU`, Australia. |
-| `--form FILE` | Also check a web form export (CSV) and link its submissions to the emails. |
+| `--form FILE` | The web form export (CSV): the list of submissions to check. The emails add evidence to them. A `.csv` file given in place of the email folder is read as the form export. |
 | `--originals PATH` | Your own sent email(s) that people replied to (file or folder). |
 | `--offline` | Analyse the files only; send nothing over the internet. |
 | `--traceroute` | Also trace the network path from your computer to each email's sender IP. Slow (up to 4 min per address). |
@@ -204,10 +216,13 @@ The program writes a folder named `header_check_<date>_<time>` beside the input.
 - one `<name>_report.txt` per email, with the verdict, every finding and its explanation, the route
   the message took, the clues in the message text, the linked form submissions, and the raw result
   of every lookup;
-- `form_reports.txt`, one short report per form submission, most suspicious first;
-- `summary.txt`, which ranks all emails and form submissions and lists the links found between
-  them;
-- `summary.csv` and `form_summary.csv`, the same rankings as spreadsheets;
+- `form_reports.txt`, one report for every form submission, most suspicious first, with the
+  evidence from that person's emails and a short description of each email;
+- `summary.txt`, which lists every form submission, then the emails as supporting evidence, the
+  emails that match no submission, and the links found between them;
+- `summary.csv` and `form_summary.csv`, the same rankings as spreadsheets. In
+  `form_summary.csv`, `score_from_form` and `score_from_emails` split each submission's score
+  between the form's own evidence and the evidence from its emails;
 - `results.json`, every result in machine-readable form.
 
 Each report gives two verdicts. The overall verdict sums the graded findings, as described in section
@@ -229,7 +244,10 @@ rule of thumb, chosen without calibration. The platform's latitude and longitude
 from the IP address, are tested against a rough box around Australia and counted as one more
 location source, not as independent evidence. This test runs only when the chosen country is
 Australia. Each form submission is joined to any email from the
-same inbox, and its strong and moderate findings are copied into that email's report.
+same inbox, and its strong and moderate findings are copied into that email's report. In the
+other direction, every finding and location clue of each such email is added to the submission,
+marked "Email evidence", once per finding however many emails show it. A check on an address
+that the form and the email share (for example a disposable-mail domain) counts once, not twice.
 
 **Message text.** Only the sender's own text is examined; the quoted earlier message is cut off
 first, so your own phone number or signature in a quote is never mistaken for the sender's. The
@@ -277,7 +295,14 @@ region in the Message-ID (for example `ausprd`, Australia, or `indprd`, India) i
 
 **Anonymisation.** IP addresses are tested against the Tor Project's exit-node list, the dan.me.uk
 Tor list, proxy and VPN flags from ip-api.com, proxycheck.io and IPQualityScore, the DroneBL and
-EFnet open-proxy lists, and data-centre flags. Addresses are tested against a community list of
+EFnet open-proxy lists, and data-centre flags. A VPN alone is not a sign of fraud: many legitimate
+users run one, including young Australians who use VPNs to reach social media. A commercial VPN
+or a data-centre address on the person's own device is therefore graded weak (1 point), below the
+first verdict threshold, so it never raises a verdict by itself. Its real effect is to hide the
+person's location: the program then treats the IP's location as the VPN's choice, not the
+person's, and counts it neither for nor against the chosen country. Tor (strong) and addresses
+on open-proxy blocklists (moderate) keep their grades, because those are records of abuse or of
+deliberate concealment rather than an ordinary consumer VPN. Addresses are tested against a community list of
 disposable-mail domains (10,459 domains, including the built-in list, when tested in November
 2026), alias forwarders (Apple Hide My Email, DuckDuckGo, Firefox Relay, SimpleLogin, addy.io,
 Proton Pass) and anonymity-focused providers (Proton, Tuta and others). The last group is graded
